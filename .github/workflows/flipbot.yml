@@ -1,0 +1,69 @@
+name: FlipBot
+
+on:
+  schedule:
+    # Co 15 min: odpowiedzi na komendy i sprawdzenie, czy GGG opublikowało nową godzinę.
+    # Raport wysyłany jest raz na godzinę (gdy pojawią się nowe dane).
+    # W repozytorium prywatnym zmień na "*/30 * * * *", żeby zmieścić się w darmowych 2000 min/mies.
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      tryb:
+        description: "test = pobierz dane teraz i wyślij raport testowy (z dodatkową diagnostyką w logu)"
+        type: choice
+        options: [test, normal]
+        default: test
+
+permissions:
+  contents: write
+
+concurrency:
+  group: flipbot
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Przywróć historię cen
+        uses: actions/cache/restore@v4
+        with:
+          path: state
+          key: flipbot-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: flipbot-state-
+
+      - name: Uruchom bota
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          ALERT_CHANNEL_ID: ${{ vars.ALERT_CHANNEL_ID }}
+          COMMAND_CHANNEL_ID: ${{ vars.COMMAND_CHANNEL_ID }}
+          ADMIN_ROLE_IDS: ${{ vars.ADMIN_ROLE_IDS }}
+          ADMIN_USER_IDS: ${{ vars.ADMIN_USER_IDS }}
+          POE_CONTACT: ${{ vars.POE_CONTACT }}
+          TRYB: ${{ inputs.tryb || 'normal' }}
+        run: python -m flipbot run --mode "$TRYB"
+
+      - name: Zapisz historię cen
+        if: always() && hashFiles('state/state.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: state
+          key: flipbot-state-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Zapisz zmiany ustawień z Discorda
+        run: |
+          if [ -n "$(git status --porcelain config)" ]; then
+            git config user.name "flipbot"
+            git config user.email "flipbot@users.noreply.github.com"
+            git add config
+            git commit -m "FlipBot: zmiana ustawień z Discorda"
+            git push
+          fi

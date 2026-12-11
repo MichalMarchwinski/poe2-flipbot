@@ -1,0 +1,53 @@
+name: FlipBot – panel admina
+
+on:
+  workflow_dispatch:
+    inputs:
+      ustawienie:
+        description: "Co zmienić (pokaz = tylko wyświetl ustawienia)"
+        type: choice
+        options:
+          - pokaz
+          - spread_min_pct
+          - volume_top_pct
+          - hours
+          - min_volume_div
+          - max_lines
+          - gems
+          - gem_lines
+          - league
+        default: pokaz
+      wartosc:
+        description: "Nowa wartość, np. 20 (spread %), 20 (top %), 3 (godziny), tak/nie (gemy), auto (liga)"
+        required: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: flipbot
+  cancel-in-progress: false
+
+jobs:
+  admin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Zmień ustawienie
+        env:
+          AKCJA: ${{ inputs.ustawienie }}
+          WARTOSC: ${{ inputs.wartosc }}
+        run: python -m flipbot admin --akcja "$AKCJA" --wartosc "$WARTOSC"
+      - name: Zapisz zmiany
+        run: |
+          if [ -n "$(git status --porcelain config)" ]; then
+            git config user.name "flipbot"
+            git config user.email "flipbot@users.noreply.github.com"
+            git add config
+            git commit -m "FlipBot: panel admina – ${{ inputs.ustawienie }}"
+            git push
+          fi
