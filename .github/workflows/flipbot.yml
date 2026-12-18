@@ -2,10 +2,11 @@ name: FlipBot
 
 on:
   schedule:
-    # Co 15 min: odpowiedzi na komendy i sprawdzenie, czy GGG opublikowało nową godzinę.
-    # Raport wysyłany jest raz na godzinę (gdy pojawią się nowe dane).
-    # W repozytorium prywatnym zmień na "*/30 * * * *", żeby zmieścić się w darmowych 2000 min/mies.
-    - cron: "*/15 * * * *"
+    # Raz na godzinę, 5 minut po pełnej godzinie (GGG publikuje dane za zakończoną godzinę tuż po jej końcu).
+    # Jeśli danych jeszcze nie ma, bot czeka na nie w tym samym przebiegu (do 25 min) i zapisuje w logu,
+    # ile minut po pełnej godzinie się pojawiły – na tej podstawie można przesunąć minutę startu.
+    # Ok. 720–1500 min/mies. – mieści się w darmowym limicie także w repo prywatnym.
+    - cron: "5 * * * *"
   workflow_dispatch:
     inputs:
       tryb:
@@ -24,7 +25,7 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
 

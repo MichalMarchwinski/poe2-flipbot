@@ -98,7 +98,8 @@ def parse_market(m):
     def norm(d):
         return {short(k): float(v) for k, v in (d or {}).items() if isinstance(v, (int, float))}
     return {"league": m.get("league"), "pair": pair, "vol": norm(m.get("volume_traded")),
-            "lo": norm(m.get("lowest_ratio")), "hi": norm(m.get("highest_ratio"))}
+            "lo": norm(m.get("lowest_ratio")), "hi": norm(m.get("highest_ratio")),
+            "lo_stock": norm(m.get("lowest_stock")), "hi_stock": norm(m.get("highest_stock"))}
 
 
 def rate_of(ratio, x, y):
@@ -137,10 +138,14 @@ def aggregate(hours, league):
             if not m or m["league"] != league:
                 continue
             a, b = sorted(m["pair"])
-            e = agg.setdefault((a, b), {"a": a, "b": b, "vol": {a: 0.0, b: 0.0}, "rates": [], "hours": 0})
+            e = agg.setdefault((a, b), {"a": a, "b": b, "vol": {a: 0.0, b: 0.0}, "rates": [], "hours": 0,
+                                         "stock": {a: [], b: []}})
             e["hours"] += 1
             for k in (a, b):
                 e["vol"][k] += m["vol"].get(k, 0.0)
+                for st in (m["lo_stock"], m["hi_stock"]):
+                    if k in st:
+                        e["stock"][k].append(st[k])
             for r in (m["lo"], m["hi"]):
                 v = rate_of(r, a, b)
                 if v:
@@ -201,8 +206,10 @@ def market_rows(agg, val):
             quote = quote or b
         lo = e["low"] if (item, quote) == (a, b) else 1 / e["high"]
         hi = e["high"] if (item, quote) == (a, b) else 1 / e["low"]
+        stock = e["stock"].get(item) or []
         rows.append({"item": item, "quote": quote, "low": lo, "high": hi, "spread": e["spread"],
-                     "vol_div": vol_div, "vol_item": e["vol"][item], "hours": e["hours"]})
+                     "vol_div": vol_div, "vol_item": e["vol"][item], "hours": e["hours"],
+                     "stock": (min(stock), max(stock)) if stock else None})
     return rows
 
 

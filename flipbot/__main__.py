@@ -3,8 +3,8 @@ import sys
 
 from .bot import admin, run
 
-AKCJE = ["pokaz", "spread_min_pct", "volume_top_pct", "hours", "min_volume_div", "max_lines",
-         "gems", "gem_lines", "league"]
+AKCJE = ["pokaz", "spread_min_pct", "volume_top_pct", "min_volume_div", "max_lines",
+         "gems", "gem_lines", "fallback_lines", "league"]
 
 
 def main(argv=None):

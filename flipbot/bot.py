@@ -15,24 +15,25 @@ DEFAULTS = {
     "league": "auto",        # auto = aktualna liga challenge (najwięcej rynków poza Standard/Hardcore)
     "spread_min_pct": 20,    # pokaż pary ze spreadem co najmniej tyle %
     "volume_top_pct": 20,    # ...spośród top X% par wg wolumenu
-    "hours": 1,              # ile ostatnich godzin danych łączyć (1–12)
     "min_volume_div": 0,     # pomiń pary z mniejszym wolumenem (w Divine)
     "max_lines": 15,         # ile pozycji w raporcie
     "gems": True,            # sekcja gemów
     "gem_lines": 5,
+    "fallback_lines": 5,     # ile największych spreadów pokazać, gdy nic nie przekracza progu
 }
 
 # klucz: (opis, typ, min, max) – wspólne dla komend Discorda i panelu admina
 SETTINGS_SPEC = {
     "spread_min_pct": ("minimalny spread w %", float, 1, 500),
     "volume_top_pct": ("top X% par wg wolumenu", float, 1, 100),
-    "hours": ("okno w godzinach", int, 1, 12),
     "min_volume_div": ("minimalny wolumen w Div", float, 0, 100000),
     "max_lines": ("liczba pozycji w raporcie", int, 1, 40),
     "gem_lines": ("liczba gemów w każdej liście", int, 1, 15),
+    "fallback_lines": ("liczba największych spreadów przy braku trafień", int, 0, 15),
 }
-COMMAND_KEYS = {"spread": "spread_min_pct", "top": "volume_top_pct", "okno": "hours",
-                "minwol": "min_volume_div", "pozycje": "max_lines", "gemlinie": "gem_lines"}
+COMMAND_KEYS = {"spread": "spread_min_pct", "top": "volume_top_pct",
+                "minwol": "min_volume_div", "pozycje": "max_lines", "gemlinie": "gem_lines",
+                "zapas": "fallback_lines"}
 
 
 class SettingError(ValueError):
@@ -57,6 +58,7 @@ class Store:
         self.settings_path = root / "config" / "settings.json"
         self.state_path = root / "state" / "state.json"
         self.settings = {**DEFAULTS, **_load(self.settings_path, {})}
+        self.settings.pop("hours", None)  # dawne „okno” – raport zawsze z ostatniej godziny
         self.state = _load(self.state_path, {})
         self._orig = json.dumps(self.settings, sort_keys=True)
 
@@ -90,21 +92,23 @@ class Store:
 
 def settings_text(s):
     return (f"Liga: **{s['league']}** · spread ≥ **{s['spread_min_pct']}%** · top **{s['volume_top_pct']}%** wolumenu · "
-            f"okno **{s['hours']} h** · min. wolumen {s['min_volume_div']} Div · pozycji {s['max_lines']} · "
-            f"gemy: {'tak' if s['gems'] else 'nie'} ({s['gem_lines']})")
+            f"dane: **ostatnia pełna godzina** · min. wolumen {s['min_volume_div']} Div · pozycji {s['max_lines']} · "
+            f"top spreadów przy braku trafień: {s['fallback_lines']} · gemy: {'tak' if s['gems'] else 'nie'} ({s['gem_lines']})")
 
 
-HELP = f"""**FlipBot – komendy** (bot odpowiada przy najbliższym przebiegu, do ~15 min)
+HELP = f"""**FlipBot – komendy** (bot odpowiada przy najbliższym przebiegu – o XX:05)
 `{PREFIX} ustawienia` – obecne ustawienia raportu
 `{PREFIX} spread <%>` – minimalny spread, np. `{PREFIX} spread 20`
 `{PREFIX} top <%>` – ile % par z największym wolumenem brać pod uwagę, np. `{PREFIX} top 20`
-`{PREFIX} okno <h>` – z ilu ostatnich godzin liczyć (1–12)
+`{PREFIX} zapas <n>` – ile największych spreadów pokazać, gdy nic nie przekracza progu (0 = wyłącz)
 `{PREFIX} minwol <Div>` – pomiń pary z mniejszym wolumenem
 `{PREFIX} pozycje <n>` – ile pozycji w raporcie
 `{PREFIX} gemy tak|nie` · `{PREFIX} gemlinie <n>` – sekcja gemów
 `{PREFIX} liga <nazwa|auto>` – liga
 `{PREFIX} raport` – wyślij raport przy najbliższym przebiegu
-Raport przychodzi co godzinę jako cicha wiadomość (bez powiadomienia)."""
+Bot działa raz na godzinę o XX:05 (wtedy też odpowiada na komendy). Raport przychodzi zaraz po publikacji danych
+przez GGG, jako cicha wiadomość (bez powiadomienia).
+Pokazuje zawsze dokładne dane z ostatniej pełnej godziny."""
 
 
 def _env_list(name):
@@ -142,12 +146,15 @@ class Commands:
             return HELP
         if cmd == "ustawienia":
             return settings_text(st.settings)
+        if cmd == "okno":
+            return ("ℹ️ Okna już nie ma: raport zawsze pokazuje dokładne dane z ostatniej pełnej godziny "
+                    "(najświeższe, jakie publikuje GGG), bez uśredniania.")
         if cmd in COMMAND_KEYS or cmd in ("liga", "gemy", "raport"):
             if not self.can_change(msg):
                 return "⚠️ Ustawienia raportu mogą zmieniać tylko admini bota."
             if cmd == "raport":
                 st.state["force_report"] = True
-                return "🕐 Raport pojawi się przy najbliższym przebiegu."
+                return "🕐 Raport pojawi się przy najbliższym przebiegu (o XX:05)."
             if not arg:
                 return f"⚠️ Podaj wartość, np. `{PREFIX} {cmd} 20`."
             key = COMMAND_KEYS.get(cmd, "gems" if cmd == "gemy" else "league")
@@ -189,8 +196,30 @@ def make_senders(http=None):
     return reporter, bot_client
 
 
-def run(mode="normal", store=None, reporter=None, commands_client=None, http=None, now=None):
-    now = now or time.time()
+POLL_EVERY_S = 60                                       # co ile sekund ponawiać, gdy GGG jeszcze nie opublikowało
+POLL_MAX_MIN = int(os.environ.get("POLL_MAX_MIN", "25"))  # najdłużej tyle minut czekać w jednym przebiegu
+
+
+def record_publish(st, hour, seen_ts, waited):
+    """Zapisuje, ile minut po końcu godziny dane były już dostępne (do dostrojenia harmonogramu)."""
+    lag = round((seen_ts - (hour + 3600)) / 60, 1)
+    log = st.setdefault("publish_log", [])
+    log.append({"hour": hour, "min_after": lag, "waited": waited})
+    del log[:-168]  # ostatni tydzień
+    waited_lags = sorted(e["min_after"] for e in log if e["waited"])
+    if waited_lags:
+        med = waited_lags[len(waited_lags) // 2]
+        print(f"⏱ Dane za godzinę dostępne {lag} min po jej końcu. Gdy trzeba było czekać, GGG publikowało "
+              f"średnio (mediana) {med} min po pełnej godzinie (próbek: {len(waited_lags)}).")
+    else:
+        print(f"⏱ Dane były gotowe już przy pierwszym sprawdzeniu, {lag} min po końcu godziny.")
+    return lag
+
+
+def run(mode="normal", store=None, reporter=None, commands_client=None, http=None, now=None,
+        clock=None, sleep=time.sleep):
+    clock = clock or (lambda: time.time())
+    now = now or clock()
     store = store or Store()
     if reporter is None:
         reporter, commands_client = make_senders()
@@ -207,24 +236,43 @@ def run(mode="normal", store=None, reporter=None, commands_client=None, http=Non
 
     hour = ggg.latest_hour(now)
     due = mode == "test" or st.pop("force_report", False) or st.get("last_report_hour", 0) < hour
-    if due:
-        kw = {"http": http} if http else {}
-        contact = os.environ.get("POE_CONTACT", "")
-        hours = ggg.fetch_hours(hour, s["hours"], contact, **kw)
-        if not hours[0][1] and mode != "test":
-            print(f"ℹ️ Dane GGG za godzinę {hour} jeszcze niedostępne – spróbuję w następnym przebiegu.")
-        else:
-            analysis = ggg.analyse(hours, s["league"])
-            embeds, info = build_report(analysis, s, now=now)
-            if mode == "test":
-                embeds[0]["title"] = "🧪 TEST · " + embeds[0]["title"]
-                debug(analysis)
-            reporter.send(report_ch, embeds=embeds, silent=True)
-            st["last_report_hour"] = hour
-            out.update(report=True, **info, league=analysis["league"])
-            print(f"✔ Raport wysłany: liga {analysis['league']}, par z wyceną {info['valued']}, trafień {info['hits']}")
-    else:
+    if not due:
         print("ℹ️ Raport za tę godzinę już wysłany.")
+        store.save()
+        return out
+
+    kw = {"http": http} if http else {}
+    contact = os.environ.get("POE_CONTACT", "")
+    hours = ggg.fetch_hours(hour, 1, contact, **kw)  # tylko najświeższa godzina, bez uśredniania
+    waited = False
+    if not hours[0][1] and mode == "test":
+        hours = ggg.fetch_hours(hour - 3600, 1, contact, **kw)  # test: najnowsza dostępna godzina
+    elif not hours[0][1]:
+        # Uruchomienie jest o XX:05. Jeśli GGG jeszcze nie opublikowało godziny – czekamy w tym samym przebiegu.
+        deadline = now + POLL_MAX_MIN * 60
+        while not hours[0][1] and clock() + POLL_EVERY_S <= deadline:
+            print(f"… dane za {hour} jeszcze niedostępne, sprawdzę ponownie za {POLL_EVERY_S} s")
+            sleep(POLL_EVERY_S)
+            hours = ggg.fetch_hours(hour, 1, contact, **kw)
+            waited = True
+    if not hours[0][1]:
+        print(f"⚠️ Dane GGG za godzinę {hour} nadal niedostępne po {POLL_MAX_MIN} min – raport w następnym przebiegu.")
+        store.save()
+        return out
+
+    sent_at = clock()
+    if hours[0][0] == hour:
+        out["publish_lag_min"] = record_publish(st, hour, sent_at, waited)
+    analysis = ggg.analyse(hours, s["league"])
+    embeds, info = build_report(analysis, s, now=sent_at)
+    if mode == "test":
+        embeds[0]["title"] = "🧪 TEST · " + embeds[0]["title"]
+        debug(analysis)
+    reporter.send(report_ch, embeds=embeds, silent=True)
+    if hours[0][0] == hour:
+        st["last_report_hour"] = hour
+    out.update(report=True, **info, league=analysis["league"])
+    print(f"✔ Raport wysłany: liga {analysis['league']}, par z wyceną {info['valued']}, trafień {info['hits']}")
     store.save()
     return out
 

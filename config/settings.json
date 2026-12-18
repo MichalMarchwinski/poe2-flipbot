@@ -2,9 +2,9 @@
   "league": "auto",
   "spread_min_pct": 20,
   "volume_top_pct": 20,
-  "hours": 1,
   "min_volume_div": 0,
   "max_lines": 15,
   "gems": true,
-  "gem_lines": 5
+  "gem_lines": 5,
+  "fallback_lines": 5
 }

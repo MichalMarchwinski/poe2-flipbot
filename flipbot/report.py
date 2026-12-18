@@ -1,6 +1,13 @@
 """Budowa raportu: duży spread przy dużym wolumenie + gemy."""
 import datetime as dt
 import math
+import time
+
+try:
+    from zoneinfo import ZoneInfo
+    TZ = ZoneInfo("Europe/Warsaw")
+except Exception:  # brak bazy stref czasowych – zostajemy przy UTC
+    TZ = dt.timezone.utc
 
 from .ggg import CHAOS, DIV, EX, is_gem, name, ref_short
 
@@ -24,6 +31,10 @@ def fmt(x):
     return s.replace(".", ",")
 
 
+def num(x):
+    return f"{x:g}".replace(".", ",")
+
+
 def pct(x):
     return f"{x * 100:.0f}%"
 
@@ -33,6 +44,26 @@ def price_str(low, high, quote, names):
     if high < 1 and quote in (DIV, EX, CHAOS):  # tanie rzeczy: ile sztuk za 1 jednostkę
         return f"{fmt(1 / high)}–{fmt(1 / low)} szt. za 1 {q}"
     return f"{fmt(low)}–{fmt(high)} {q}"
+
+
+def stock_str(r):
+    if not r.get("stock"):
+        return ""
+    lo, hi = r["stock"]
+    lo_s, hi_s = f"{lo:,.0f}".replace(",", " "), f"{hi:,.0f}".replace(",", " ")
+    return f" · stock {lo_s}" if lo == hi else f" · stock {lo_s}–{hi_s}"
+
+
+def row_line(r, names):
+    vol = f"{fmt(r['vol_div'])} Div" if r["vol_div"] else f"{fmt(r['vol_item'])} szt."
+    return (f"**{name(r['item'], names)}** ↔ {ref_short(r['quote'], names)} · wol. **{vol}** "
+            f"· spread **{pct(r['spread'])}** ({price_str(r['low'], r['high'], r['quote'], names)}){stock_str(r)}")
+
+
+def select_widest(rows, n):
+    """Największe spready bez względu na wolumen (gdy nic nie przekracza progu)."""
+    traded = [r for r in rows if r["spread"] and (r["vol_div"] or r["vol_item"])]
+    return sorted(traded, key=lambda r: -r["spread"])[:n]
 
 
 def select_spreads(rows, s):
@@ -65,35 +96,44 @@ def gem_stats(analysis):
 
 def build_report(analysis, s, names=None, now=None):
     names = names or {}
+    now = now or time.time()
     lg = analysis["league"]
-    hours = sorted(analysis["hours"])
-    t_from = dt.datetime.fromtimestamp(hours[0], dt.timezone.utc)
-    t_to = dt.datetime.fromtimestamp(hours[-1] + 3600, dt.timezone.utc)
-    span = f"{t_from:%d.%m %H:%M}–{t_to:%H:%M} UTC"
+    hour = max(analysis["hours"])
+    t_from = dt.datetime.fromtimestamp(hour, TZ)
+    t_to = dt.datetime.fromtimestamp(hour + 3600, TZ)
+    age_min = max(0, int((now - (hour + 3600)) // 60))
+    span = f"{t_from:%d.%m %H:%M}–{t_to:%H:%M} ({age_min} min temu)"
     ex_div = analysis["val"].get(EX)
     div_line = f"1 Div ≈ {fmt(1 / ex_div)} Ex · " if ex_div else ""
 
     hits, n_valued, n_top, cutoff = select_spreads(analysis["rows"], s)
-    lines = []
-    for r in hits[: s["max_lines"]]:
-        lines.append(f"**{name(r['item'], names)}** ↔ {ref_short(r['quote'], names)} · wol. **{fmt(r['vol_div'])} Div** "
-                     f"· spread **{pct(r['spread'])}** ({price_str(r['low'], r['high'], r['quote'], names)})")
+    lines = [row_line(r, names) for r in hits[: s["max_lines"]]]
     more = len(hits) - len(lines)
     if more > 0:
-        lines.append(f"…i {more} więcej (zmień `max_lines`).")
+        lines.append(f"…i {more} więcej (zmień liczbę pozycji: `!flip pozycje`).")
+    widest = []
     if not lines:
-        lines.append(f"Brak par ze spreadem ≥ {s['spread_min_pct']}% w top {s['volume_top_pct']}% wolumenu. Spokojny rynek.")
+        lines.append(f"Brak par ze spreadem ≥ {num(s['spread_min_pct'])}% w top {num(s['volume_top_pct'])}% wolumenu.")
+        widest = select_widest(analysis["rows"], s.get("fallback_lines", 5))
 
-    desc = (f"Liga **{lg}** · dane: {span} · {div_line}par z wyceną: {n_valued}\n"
-            f"Top {s['volume_top_pct']}% wolumenu = {n_top} par (od {fmt(cutoff)} Div). "
-            f"Pokazuję te ze spreadem ≥ {s['spread_min_pct']}%, od największego wolumenu:\n\n" + "\n".join(lines))
+    desc = (f"Liga **{lg}** · ostatnia pełna godzina: **{span}** · {div_line}par z wyceną: {n_valued}\n"
+            f"Top {num(s['volume_top_pct'])}% wolumenu = {n_top} par (od {fmt(cutoff)} Div). "
+            f"Spread ≥ {num(s['spread_min_pct'])}%, od największego wolumenu:\n\n" + "\n".join(lines))
     embeds = [{
         "title": "📊 Duży spread przy dużym wolumenie",
         "description": desc[:4000],
         "color": 0xD2803A,
-        "footer": {"text": "Spread = rozpiętość kursu pary w tym okresie (min–max z godzinnych danych GGG). "
-                           "Wolumen w Divine. To podpowiedź, nie gwarancja zysku."},
+        "footer": {"text": "Dane z jednej, ostatniej opublikowanej godziny (API GGG). Spread = najniższy–najwyższy "
+                           "kurs pary w tej godzinie. Wolumen w Divine. To podpowiedź, nie gwarancja zysku."},
     }]
+    if widest:
+        embeds.append({
+            "title": f"🔎 Największy spread – top {len(widest)}, także przy małym wolumenie",
+            "description": "\n".join(row_line(r, names) for r in widest)[:4000],
+            "color": 0xC8A864,
+            "footer": {"text": "Pokazywane, gdy żadna para z dużym wolumenem nie osiąga progu spreadu. "
+                               "Przy małym wolumenie kurs bywa przypadkowy – sprawdź kolejkę w grze."},
+        })
 
     if s.get("gems", True):
         gems = gem_stats(analysis)

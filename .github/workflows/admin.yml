@@ -10,15 +10,15 @@ on:
           - pokaz
           - spread_min_pct
           - volume_top_pct
-          - hours
           - min_volume_div
           - max_lines
           - gems
           - gem_lines
+          - fallback_lines
           - league
         default: pokaz
       wartosc:
-        description: "Nowa wartość, np. 20 (spread %), 20 (top %), 3 (godziny), tak/nie (gemy), auto (liga)"
+        description: "Nowa wartość, np. 20 (spread %), 20 (top %), 5 (fallback_lines), tak/nie (gemy), auto (liga)"
         required: false
 
 permissions:
